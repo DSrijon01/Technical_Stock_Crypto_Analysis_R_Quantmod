@@ -1,0 +1,171 @@
+---
+title: "Quantmod"
+author: "Srijon Biswsa"
+date: "January 1, 2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries, include=FALSE}
+# Load required libraries
+library(tidyverse)
+library(TTR)
+library(quantmod)
+library(PerformanceAnalytics)
+library(RColorBrewer)
+library(tseries)
+library(lubridate)
+library(Quandl)
+
+# Set Quandl API key and options
+Quandl.api_key("zrcB2Ejv9UmvhPCUsy2_")
+options("getSymbols.yahoo.warning" = FALSE)
+```
+
+# Introduction
+
+In this document, we will load financial data for various stocks, compute daily returns, and perform basic analysis and visualization using the `quantmod` and related packages.
+
+---
+
+# Load Microsoft Stock Data and Calculate Daily Returns
+
+```{r microsoft-data}
+# Download Microsoft stock data and extract adjusted closing prices
+msft_data <- getSymbols("MSFT", auto.assign = FALSE)
+msft_adj <- Ad(msft_data)
+
+# Display the first few adjusted closing prices
+head(msft_adj)
+
+# Calculate daily returns from adjusted prices
+msft_daily_returns <- dailyReturn(msft_adj)
+head(msft_daily_returns)
+
+# Alternative one-liner to get daily returns directly
+msft_daily_returns_alt <- dailyReturn(Ad(getSymbols("MSFT", auto.assign = FALSE)))
+head(msft_daily_returns_alt)
+```
+
+---
+
+# Basic Data Subsetting with Microsoft Stock
+
+```{r microsoft-subsetting}
+# Subset first 30 rows and first 3 columns of MSFT data
+msft_subset <- msft_data[1:30, 1:3]
+
+# Access specific element by date and column name
+msft_open_price <- msft_data["2007-01-03", "MSFT.Open"]
+msft_open_price
+```
+
+---
+
+# Explore Microsoft Stock Data Structure
+
+```{r microsoft-exploration}
+# View the head and tail of the data
+head(msft_data)
+tail(msft_data)
+
+# Check dimensions and structure of the data
+dim(msft_data)
+str(msft_data)
+```
+
+---
+
+# Convert Microsoft Data to Data Frame and Back to xts
+
+```{r microsoft-conversion}
+# Convert to data frame
+msft_df <- as.data.frame(msft_data)
+class(msft_df)
+head(msft_df)
+
+# Convert back to xts object
+msft_xts <- as.xts(msft_df)
+class(msft_xts)
+
+# Save data frame to CSV for external use
+write.csv(msft_df, "newdatamsft.csv")
+```
+
+---
+
+# Load Facebook Stock Data and Calculate Daily Returns
+
+```{r facebook-data}
+# Download Facebook stock data and extract adjusted closing prices
+fb_data <- getSymbols("FB", auto.assign = FALSE)
+fb_adj <- Ad(fb_data)
+
+# Calculate daily returns for Facebook
+fb_daily_returns <- dailyReturn(fb_adj)
+dim(fb_daily_returns)
+
+# Alternative one-liner for Facebook daily returns
+fb_daily_returns_alt <- dailyReturn(Ad(getSymbols("FB", auto.assign = FALSE)))
+```
+
+---
+
+# Combine Microsoft and Facebook Daily Returns
+
+```{r combine-returns}
+# Merge Microsoft and Facebook daily returns (including all dates)
+combined_returns <- merge(msft_daily_returns_alt, fb_daily_returns_alt)
+head(combined_returns)
+
+# Merge only dates common to both stocks
+common_traded_returns <- merge(msft_daily_returns_alt, fb_daily_returns_alt, all = FALSE)
+head(common_traded_returns)
+```
+
+---
+
+# Performance Analysis of Combined Returns
+
+```{r performance-analysis}
+# Visualize performance summary comparing Facebook and Microsoft
+charts.PerformanceSummary(common_traded_returns, main = "FB vs MSFT")
+```
+
+---
+
+# Annualized Returns Table
+
+```{r annualized-returns}
+# Calculate and display annualized returns with risk-free rate adjustment
+table.AnnualizedReturns(common_traded_returns, scale = 252, Rf = 0.004 / 252)
+```
+
+---
+
+# Tesla Stock Daily Returns and Plot
+
+```{r tesla-data}
+# Disable scientific notation for clarity
+options(scipen = 9999)
+
+# Download Tesla stock data
+tsla_data <- getSymbols("TSLA", auto.assign = FALSE)
+head(tsla_data, 20)
+
+# Calculate daily returns for Tesla adjusted prices
+tsla_daily_returns <- dailyReturn(tsla_data$TSLA.Adjusted)
+head(tsla_daily_returns)
+
+# Plot Tesla daily returns as points
+plot(tsla_daily_returns, type = "p", main = "Tesla Daily Returns", ylab = "Daily Return")
+```
+
+---
+
+# Next Steps
+
+The next project will consist of more advanced data analytics and comparing multiple stocks against each other.
