@@ -20,6 +20,9 @@ library(tseries)
 library(lubridate)
 library(Quandl)
 library(binancer)
+library(zoo)
+library(plotly)
+library(xts)
 
 # Set Quandl API key and options
 Quandl.api_key("zrcB2Ejv9UmvhPCUsy2_")
@@ -131,11 +134,14 @@ write.csv(btc_df, "btcdata.csv")
 # Load Bitcoin_Cash Data and Calculate Daily Returns - Note Bitcoin Cash was was forked later 
 
 ```{r bitcoin-cash-data}
-# Convert to numeric if necessary
-bch_data$close <- as.numeric(bch_data$close)
+# Set the time period for 2024
+start_date <- as.Date("2024-01-01")
+end_date <- as.Date("2024-12-31")
 
-# Ensure open_time is properly formatted
-bch_data$open_time <- as.POSIXct(bch_data$open_time / 1000, origin = "1970-01-01", tz = "UTC")
+# Down load Bitcoin Cash data from Binance
+bch_data <- binance_klines("BCHUSDT", interval = "1d", start_time = start_date, end_time = end_date)
+bch_data <- as.data.frame(bch_data)
+
 
 # Calculate daily returns (%)
 # Use vector indexing instead of lag() to avoid length mismatch
@@ -155,7 +161,7 @@ head(daily_returns_bch)
 ---
 
 
-# Combine Bitcoin, Bitcoin Cash and Litecoin Daily Returns
+# Combine Bitcoin, Bitcoin Cash Daily Returns
 
 ```{r combine-returns}
 # Ensure both BTC and BCH data frames have consistent column names
@@ -166,29 +172,93 @@ colnames(daily_returns_bch) <- c("Date", "BCH_Returns")
 combined_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = TRUE)
 head(combined_returns)
 
+# Standardize Date columns to POSIXct in UTC
+daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, origin = "1970-01-01", tz = "UTC")
+daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, origin = "1970-01-01", tz = "UTC")
+
 # Merge only dates common to both cryptocurrencies
 common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
-head(common_traded_returns)
+common_traded_returns[1:10,]
+
+
+# Convert to xts
+returns_xts <- xts(
+  common_traded_returns[, c("BTC_Returns", "BCH_Returns")],
+  order.by = as.POSIXct(common_traded_returns$Date, tz = "UTC")
+)
+
+# Save xts object to CSV for manual inspection
+write.zoo(returns_xts, 
+          file = "common_traded_returns_xts.csv",
+          sep = ",",
+          index.name = "Date")
+
 ```
 
 ---
+# Check for plotting error 
+```{r combine-returns}
+# Ensure both BTC and BCH data frames have consistent column names
+colnames(daily_returns_btc) <- c("Date", "BTC_Returns")
+colnames(daily_returns_bch) <- c("Date", "BCH_Returns")
 
+# Merge daily returns for BTC and BCH (including all dates)
+combined_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = TRUE)
+head(combined_returns)
+
+# Standardize Date columns to POSIXct in UTC
+daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, origin = "1970-01-01", tz = "UTC")
+daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, origin = "1970-01-01", tz = "UTC")
+
+# Merge only dates common to both cryptocurrencies
+common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
+common_traded_returns[1:10,]
+```
 
 
 # Performance Analysis of Combined Returns
 
 ```{r performance-analysis}
-# Convert data frame to xts for PerformanceAnalytics functions
-library(xts)
+# Ensure Date columns are POSIXct
+daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, tz = "UTC")
+daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, tz = "UTC")
 
+# Merge common dates and create xts
+common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
 returns_xts <- xts(common_traded_returns[, c("BTC_Returns", "BCH_Returns")],
                    order.by = as.POSIXct(common_traded_returns$Date, tz = "UTC"))
 
-# Now visualize performance summary
-charts.PerformanceSummary(returns_xts, main = "BTC vs BCH Daily Returns")
+# Convert from percent to decimal (if your returns are percent values)
+returns_xts_dec <- returns_xts / 100
+
+# Option A — linear (wealth index) line plot: cumulative returns on a linear scale
+wealth_idx <- cumprod(1 + returns_xts_dec)  # starting value = 1
+plot(as.zoo(wealth_idx), plot.type = "single",
+     col = c("dodgerblue", "tomato"), lwd = 2,
+     xlab = "Date", ylab = "Wealth Index (start = 1)",
+     main = "Cumulative Returns (linear scale)")
+legend("topleft", legend = colnames(wealth_idx),
+       col = c("dodgerblue", "tomato"), lwd = 2, bty = "n")
+
+# Option B — (uncomment if desired) plot daily returns as lines
+# plot(as.zoo(returns_xts_dec), plot.type = "single",
+#      col = c("dodgerblue", "tomato"), lwd = 1,
+#      xlab = "Date", ylab = "Daily Return (decimal)",
+#      main = "Daily Returns (linear)")
+# abline(h = 0, lty = 2, col = "grey")
 ```
 
 ---
+
+```{r performance-analysis}
+
+# Option B — (uncomment if desired) plot daily returns as lines
+plot(as.zoo(returns_xts_dec), plot.type = "single",
+     col = c("dodgerblue", "tomato"), lwd = 1,
+     xlab = "Date", ylab = "Daily Return (decimal)",
+     main = "Daily Returns (linear)")
+abline(h = 0, lty = 2, col = "grey")
+```
 
 # Annualized Returns Table
 
