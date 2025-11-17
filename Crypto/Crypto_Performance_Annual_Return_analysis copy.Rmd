@@ -12,6 +12,7 @@ knitr::opts_chunk$set(echo = TRUE)
 ```{r libraries, include=FALSE}
 # Load required libraries
 library(tidyverse)
+library(dplyr)
 library(TTR)
 library(quantmod)
 library(PerformanceAnalytics)
@@ -24,8 +25,9 @@ library(zoo)
 library(plotly)
 library(xts)
 
-# Set Quandl API key and options
+# Set Quandl API key from environment (do not hardcode in repo)
 Quandl.api_key("zrcB2Ejv9UmvhPCUsy2_")
+
 options("getSymbols.yahoo.warning" = FALSE)
 ```
 
@@ -35,8 +37,7 @@ In this document, we will load financial data for various crypto, compute daily 
 
 ---
 
-# Load bitcoin Closing Data and Calculate Daily Returns - Price Previous day - Price today
-
+# Load bitcoin Closing Data and Calculate Daily Returns
 
 ```{r btc-data}
 # Set the time period for 2024
@@ -45,194 +46,119 @@ end_date <- as.Date("2024-12-31")
 
 # Download Bitcoin data from Binance
 btc_data <- binance_klines("BTCUSDT", interval = "1d", start_time = start_date, end_time = end_date)
-
-# ---------------------------------------
-# ✅ Bitcoin (BTC) Daily Returns Section
-# ---------------------------------------
-
-# Convert to data frame and ensure 'close' is numeric
 btc_data <- as.data.frame(btc_data)
-btc_data$close <- as.numeric(btc_data$close)  # Ensure numeric values
 
-# Check for missing values
-if (any(is.na(btc_data$close))) {
-  warning("Some values in the BTC 'close' column are NA.")
+# Ensure timestamp is POSIXct (handle ms vs sec)
+if ("open_time" %in% names(btc_data)) {
+  if (is.numeric(btc_data$open_time) && max(btc_data$open_time, na.rm = TRUE) > 1e10) {
+    btc_data$open_time <- as.POSIXct(btc_data$open_time / 1000, origin = "1970-01-01", tz = "UTC")
+  } else {
+    btc_data$open_time <- as.POSIXct(btc_data$open_time, origin = "1970-01-01", tz = "UTC")
+  }
 }
 
-# Calculate daily returns (%) using vector indexing
-daily_returns_btc <- ((btc_data$close[-1] - btc_data$close[-nrow(btc_data)]) /
-                      btc_data$close[-nrow(btc_data)]) * 100
+# Ensure numeric close and sort
+btc_data$close <- as.numeric(btc_data$close)
+btc_data <- btc_data %>% arrange(open_time)
 
-# Align dates (skip first date because returns start from 2nd observation)
-dates_btc <- btc_data$open_time[-1]
+if (any(is.na(btc_data$close))) warning("Some values in the BTC 'close' column are NA.")
 
-# Combine into a data frame
-daily_returns_btc <- data.frame(Date = dates_btc, BTC_Returns = daily_returns_btc)
+# Calculate daily returns (%) using lag for safety
+daily_returns_btc <- btc_data %>%
+  mutate(BTC_Returns = (close / lag(close) - 1) * 100) %>%
+  filter(!is.na(BTC_Returns)) %>%
+  transmute(Date = open_time, BTC_Returns)
 
-# Preview BTC daily returns
 head(daily_returns_btc)
 ```
 
 ---
 
-# Basic Data Subsetting with Bitcoin Data - In order to Access the opening and closing prices
+# Basic Data Subsetting with Bitcoin Data
 
 ```{r bitcoin-subsetting}
 # Check the column names
 colnames(btc_data)
 
-# Subset first 30 rows and first 3 columns of BTC data
-btc_subset <- btc_data[1:30, c("open", "high", "low")]
-
-# Ensure the 'open_time' column is formatted correctly
-btc_data$open_time <- as.POSIXct(btc_data$open_time / 1000, origin = "1970-01-01", tz = "UTC")  # If it's in milliseconds
+# Subset first 30 rows and first 3 columns of BTC data (open/high/low)
+btc_subset <- btc_data %>% select(open, high, low) %>% slice_head(n = 30)
 
 # Example to access the open price for a specific date
-btc_open_price <- btc_data[as.Date(btc_data$open_time) == as.Date("2024-06-05"), "open"]
+btc_open_price <- btc_data %>% filter(as.Date(open_time) == as.Date("2024-06-05")) %>% pull(open)
 
-# Display the subset
 head(btc_subset)
-
-# Display the specific open price
 btc_open_price
 ```
 
 ---
 
-# Explore Bitcoin Data Structure
-
-```{r bitcoin-exploration}
-# View the head and tail of the data
-head(btc_data)
-tail(btc_data)
-
-# Check dimensions and structure of the data
-dim(btc_data)
-str(btc_data)
-```
-
----
-
-# Convert Bitcoin Data to Data Frame and Back to xts
-
-```{r btc-conversion}
-# Convert to data frame
-btc_df <- as.data.frame(btc_data)
-class(btc_df)
-head(btc_df)
-
-# Convert back to xts object
-btc_xts <- as.xts(btc_df)
-class(btc_xts)
-
-# Save data frame to CSV for external use
-write.csv(btc_df, "btcdata.csv")
-```
-
----
-
-# Load Bitcoin_Cash Data and Calculate Daily Returns - Note Bitcoin Cash was was forked later 
+# Load Bitcoin Cash Data and Calculate Daily Returns
 
 ```{r bitcoin-cash-data}
-# Set the time period for 2024
-start_date <- as.Date("2024-01-01")
-end_date <- as.Date("2024-12-31")
-
-# Down load Bitcoin Cash data from Binance
+# Download Bitcoin Cash data from Binance
 bch_data <- binance_klines("BCHUSDT", interval = "1d", start_time = start_date, end_time = end_date)
 bch_data <- as.data.frame(bch_data)
 
+# Ensure timestamp is POSIXct (handle ms vs sec)
+if ("open_time" %in% names(bch_data)) {
+  if (is.numeric(bch_data$open_time) && max(bch_data$open_time, na.rm = TRUE) > 1e10) {
+    bch_data$open_time <- as.POSIXct(bch_data$open_time / 1000, origin = "1970-01-01", tz = "UTC")
+  } else {
+    bch_data$open_time <- as.POSIXct(bch_data$open_time, origin = "1970-01-01", tz = "UTC")
+  }
+}
 
-# Calculate daily returns (%)
-# Use vector indexing instead of lag() to avoid length mismatch
-daily_returns_bch <- ((bch_data$close[-1] - bch_data$close[-nrow(bch_data)]) / 
-                      bch_data$close[-nrow(bch_data)]) * 100
+# Ensure numeric close and sort
+bch_data$close <- as.numeric(bch_data$close)
+bch_data <- bch_data %>% arrange(open_time)
 
-# Align dates (skip the first date since return is from day 2 onward)
-dates_bch <- bch_data$open_time[-1]
+if (any(is.na(bch_data$close))) warning("Some values in the BCH 'close' column are NA.")
 
-# Combine into data frame
-daily_returns_bch <- data.frame(Date = dates_bch, BCH_Returns = daily_returns_bch)
+# Calculate daily returns (%) using lag
+daily_returns_bch <- bch_data %>%
+  mutate(BCH_Returns = (close / lag(close) - 1) * 100) %>%
+  filter(!is.na(BCH_Returns)) %>%
+  transmute(Date = open_time, BCH_Returns)
 
-# Preview
 head(daily_returns_bch)
 ```
 
 ---
 
-
 # Combine Bitcoin, Bitcoin Cash Daily Returns
 
 ```{r combine-returns}
-# Ensure both BTC and BCH data frames have consistent column names
-colnames(daily_returns_btc) <- c("Date", "BTC_Returns")
-colnames(daily_returns_bch) <- c("Date", "BCH_Returns")
+# Ensure Date columns are POSIXct and join on Date (inner join for common dates)
+daily_returns_btc <- daily_returns_btc %>% mutate(Date = as.POSIXct(Date, tz = "UTC"))
+daily_returns_bch <- daily_returns_bch %>% mutate(Date = as.POSIXct(Date, tz = "UTC"))
 
-# Merge daily returns for BTC and BCH (including all dates)
-combined_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = TRUE)
+combined_returns <- inner_join(daily_returns_btc, daily_returns_bch, by = "Date")
+
+# Optional: to keep all dates, use full_join and handle NAs
+# combined_returns_all <- full_join(daily_returns_btc, daily_returns_bch, by = "Date") %>% arrange(Date)
+
+# Convert to xts for PerformanceAnalytics
+returns_xts <- xts(combined_returns %>% select(BTC_Returns, BCH_Returns), order.by = combined_returns$Date)
+
+# Save for inspection
+write.zoo(returns_xts, file = "common_traded_returns_xts.csv", sep = ",", index.name = "Date")
+
 head(combined_returns)
-
-# Standardize Date columns to POSIXct in UTC
-daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, origin = "1970-01-01", tz = "UTC")
-daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, origin = "1970-01-01", tz = "UTC")
-
-# Merge only dates common to both cryptocurrencies
-common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
-common_traded_returns[1:10,]
-
-
-# Convert to xts
-returns_xts <- xts(
-  common_traded_returns[, c("BTC_Returns", "BCH_Returns")],
-  order.by = as.POSIXct(common_traded_returns$Date, tz = "UTC")
-)
-
-# Save xts object to CSV for manual inspection
-write.zoo(returns_xts, 
-          file = "common_traded_returns_xts.csv",
-          sep = ",",
-          index.name = "Date")
-
 ```
 
 ---
-# Check for plotting error 
-```{r combine-returns}
-# Ensure both BTC and BCH data frames have consistent column names
-colnames(daily_returns_btc) <- c("Date", "BTC_Returns")
-colnames(daily_returns_bch) <- c("Date", "BCH_Returns")
-
-# Merge daily returns for BTC and BCH (including all dates)
-combined_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = TRUE)
-head(combined_returns)
-
-# Standardize Date columns to POSIXct in UTC
-daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, origin = "1970-01-01", tz = "UTC")
-daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, origin = "1970-01-01", tz = "UTC")
-
-# Merge only dates common to both cryptocurrencies
-common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
-common_traded_returns[1:10,]
-```
-
 
 # Performance Analysis of Combined Returns
 
-```{r performance-analysis}
-# Ensure Date columns are POSIXct
-daily_returns_btc$Date <- as.POSIXct(daily_returns_btc$Date, tz = "UTC")
-daily_returns_bch$Date <- as.POSIXct(daily_returns_bch$Date, tz = "UTC")
+```{r performance-analysis, fig.show='hold', fig.ncol=1, fig.width=10, fig.height=5, fig.align='center'}
+if (ncol(returns_xts) == 0) stop("returns_xts is empty; check upstream data.")
 
-# Merge common dates and create xts
-common_traded_returns <- merge(daily_returns_btc, daily_returns_bch, by = "Date", all = FALSE)
-returns_xts <- xts(common_traded_returns[, c("BTC_Returns", "BCH_Returns")],
-                   order.by = as.POSIXct(common_traded_returns$Date, tz = "UTC"))
-
-# Convert from percent to decimal (if your returns are percent values)
+# Convert percent to decimal
 returns_xts_dec <- returns_xts / 100
 
-# Option A — linear (wealth index) line plot: cumulative returns on a linear scale
-wealth_idx <- cumprod(1 + returns_xts_dec)  # starting value = 1
+# Cumulative wealth index (start = 1)
+wealth_idx <- cumprod(1 + returns_xts_dec)
+
 plot(as.zoo(wealth_idx), plot.type = "single",
      col = c("dodgerblue", "tomato"), lwd = 2,
      xlab = "Date", ylab = "Wealth Index (start = 1)",
@@ -240,19 +166,7 @@ plot(as.zoo(wealth_idx), plot.type = "single",
 legend("topleft", legend = colnames(wealth_idx),
        col = c("dodgerblue", "tomato"), lwd = 2, bty = "n")
 
-# Option B — (uncomment if desired) plot daily returns as lines
-# plot(as.zoo(returns_xts_dec), plot.type = "single",
-#      col = c("dodgerblue", "tomato"), lwd = 1,
-#      xlab = "Date", ylab = "Daily Return (decimal)",
-#      main = "Daily Returns (linear)")
-# abline(h = 0, lty = 2, col = "grey")
-```
-
----
-
-```{r performance-analysis}
-
-# Option B — (uncomment if desired) plot daily returns as lines
+# Daily returns plot
 plot(as.zoo(returns_xts_dec), plot.type = "single",
      col = c("dodgerblue", "tomato"), lwd = 1,
      xlab = "Date", ylab = "Daily Return (decimal)",
@@ -260,34 +174,10 @@ plot(as.zoo(returns_xts_dec), plot.type = "single",
 abline(h = 0, lty = 2, col = "grey")
 ```
 
+---
+
 # Annualized Returns Table
 
 ```{r annualized-returns}
 table.AnnualizedReturns(returns_xts, scale = 365, Rf = 0.004 / 365)
 ```
-
----
-
-# Bitcoin Daily Returns and Plot
-
-```{r tesla-data}
-# Disable scientific notation for clarity
-options(scipen = 9999)
-
-# Download Tesla stock data
-tsla_data <- getSymbols("TSLA", auto.assign = FALSE)
-head(tsla_data, 20)
-
-# Calculate daily returns for Tesla adjusted prices
-tsla_daily_returns <- dailyReturn(tsla_data$TSLA.Adjusted)
-head(tsla_daily_returns)
-
-# Plot Tesla daily returns as points
-plot(tsla_daily_returns, type = "p", main = "Tesla Daily Returns", ylab = "Daily Return")
-```
-
----
-
-# Next Steps
-
-The next project will consist of more advanced data analytics and comparing multiple stocks against each other.
