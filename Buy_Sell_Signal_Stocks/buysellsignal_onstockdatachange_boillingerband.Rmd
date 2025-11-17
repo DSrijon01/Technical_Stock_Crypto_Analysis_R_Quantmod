@@ -1,0 +1,222 @@
+---
+title: "Quantmod III"
+author: "cms"
+date: "01/01/2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(quantmod)
+library(tidyverse)
+library(xts)
+library(TTR)
+library(PerformanceAnalytics)
+options("getSymbols.yahoo.warning"=FALSE)
+options(scipen = 9999)
+```
+
+### Inputs — money management & execution assumptions (edit these)
+```{r}
+fund_balance        <- 100000        # starting capital (USD)
+fund_allocation     <- 0.80          # fraction of fund available for trading
+max_exposure        <- 0.50          # max % of fund used in open positions at once
+risk_per_trade      <- 0.01          # fraction of equity we can lose on a trade
+commission_flat     <- 1.0           # flat commission per side (USD)
+commission_pct      <- 0.0005        # proportional commission per side (e.g., 0.05%)
+slippage_per_share  <- 0.05          # slippage per share in USD
+atr_mult_for_stop   <- 1.5           # ATR multiplier to define stop distance
+```
+
+###  Pull down Stock Data for Tesla using Get Symbols
+```{r}
+tsla <- getSymbols("TSLA", auto.assign = FALSE)
+head(tsla)
+```
+
+### Store Closing Price (adjusted for stock splits)
+```{r}
+tsla_close <- tsla$TSLA.Close
+tsla_close2 <- Ad(tsla)
+head(tsla_close2)
+```
+
+### Create daily % change vector
+```{r}
+daily_change <- tsla_close/lag(tsla_close,1) -1
+head(daily_change)
+hist((daily_change), 40, col = "green")
+```
+
+### Bollinger signals (price crossing bands)
+```{r}
+price <- Ad(tsla)
+bb <- BBands(price, n = 20, sd = 2)
+
+crossUp <- function(x, y) { (x > y) & (Lag(x) <= Lag(y)) }
+crossDown <- function(x, y) { (x < y) & (Lag(x) >= Lag(y)) }
+
+sig_bb_buy  <- crossUp(price, bb$dn)
+sig_bb_sell <- crossDown(price, bb$up)
+
+buy_mark  <- ifelse(sig_bb_buy, 1, NA)
+sell_mark <- ifelse(sig_bb_sell, -1, NA)
+
+buy_mark  <- xts(buy_mark, order.by = index(price))
+sell_mark <- xts(sell_mark, order.by = index(price))
+
+signals_bb <- merge(price, bb, buy_mark, sell_mark)
+colnames(signals_bb)[ncol(signals_bb)-1:0] <- c("buy_mark", "sell_mark")
+head(na.omit(signals_bb), 20)
+```
+
+### Chart with markers
+```{r}
+chartSeries(price,
+            type = "line",
+            subset = "2011-01::2012-01",
+            theme = chartTheme("white"))
+addBBands(n = 20, sd = 2)
+addTA(buy_mark, on = 1, type = "p", pch = 24, col = "green", bg = "green", lwd=2)
+addTA(sell_mark, on = 1, type = "p", pch = 25, col = "red", bg = "red", lwd=2)
+```
+
+### Position series (stateful)
+```{r}
+pos <- xts(rep(NA, NROW(price)), order.by = index(price))
+pos[1] <- 0
+for(i in 2:NROW(pos)){
+  if(!is.na(buy_mark[i]) && buy_mark[i] == 1 && pos[i-1] == 0) pos[i] <- 1
+  else if(!is.na(sell_mark[i]) && sell_mark[i] == -1 && pos[i-1] == 1) pos[i] <- 0
+  else pos[i] <- pos[i-1]
+}
+colnames(pos) <- "long"
+head(pos, 40)
+```
+
+# --- money-management + simple backtest for Bollinger-only strategy ---
+```{r}
+open_px <- Op(tsla)
+close_px <- Cl(tsla)
+atr <- ATR(HLC(tsla), n = 14)[, "atr"]
+
+trades <- list()
+current_exposure <- 0
+equity <- fund_balance
+
+n <- NROW(pos)
+idx <- index(pos)
+
+# equity time series (record equity after each bar)
+equity_ts <- xts(rep(NA, n), order.by = idx)
+equity_ts[1] <- equity
+
+# iterate and create trades: execute entries/exits at next-bar open
+for(i in 2:(n-1)){           # ensure i+1 exists
+  # entry: pos switches 0->1 on bar i
+  if(pos[i-1]==0 && pos[i]==1){
+    entry_idx <- i+1
+    if(entry_idx > n) next
+    entry_price <- as.numeric(open_px[entry_idx]) + slippage_per_share
+    stop_distance <- as.numeric(atr[i]) * atr_mult_for_stop
+    if(is.na(stop_distance) || stop_distance <= 0) stop_distance <- entry_price * 0.02
+    raw_size <- floor((equity * risk_per_trade) / stop_distance)
+    cap_amount <- equity * fund_allocation * max_exposure
+    max_size_by_cap <- floor(cap_amount / entry_price)
+    size <- max(0, min(raw_size, max_size_by_cap))
+    if(size <= 0) next
+    entry_cost <- size * entry_price
+    commission_entry <- commission_flat + (commission_pct * entry_cost)
+    current_exposure <- current_exposure + (size * entry_price)
+    trades[[length(trades)+1]] <- list(entry_date = idx[entry_idx],
+                                       entry_price = entry_price,
+                                       size = size,
+                                       entry_cost = entry_cost,
+                                       commission_entry = commission_entry,
+                                       exit_date = NA,
+                                       exit_price = NA,
+                                       commission_exit = NA,
+                                       gross_pnl = NA,
+                                       net_pnl = NA)
+  }
+  # exit: pos switches 1->0 on bar i
+  if(pos[i-1]==1 && pos[i]==0){
+    exit_idx <- i+1
+    if(exit_idx > n) next
+    open_trade_i <- NULL
+    for(j in seq_along(trades)) if(is.na(trades[[j]]$exit_date)) open_trade_i <- j
+    if(is.null(open_trade_i)) next
+    exit_price <- as.numeric(open_px[exit_idx]) - slippage_per_share
+    t <- trades[[open_trade_i]]
+    gross_pnl <- (exit_price - t$entry_price) * t$size
+    exit_cost <- t$size * exit_price
+    commission_exit <- commission_flat + (commission_pct * exit_cost)
+    net_pnl <- gross_pnl - t$commission_entry - commission_exit
+    trades[[open_trade_i]]$exit_date <- idx[exit_idx]
+    trades[[open_trade_i]]$exit_price <- exit_price
+    trades[[open_trade_i]]$commission_exit <- commission_exit
+    trades[[open_trade_i]]$gross_pnl <- gross_pnl
+    trades[[open_trade_i]]$net_pnl <- net_pnl
+    equity <- equity + net_pnl
+    current_exposure <- current_exposure - (t$size * t$entry_price)
+  }
+  # record equity after processing bar i
+  equity_ts[i] <- equity
+}
+# ensure last value filled
+equity_ts[n] <- tail(equity_ts[!is.na(equity_ts)], 1)
+equity_ts <- na.locf(equity_ts)
+```
+
+### Build trades data.frame and performance summary
+```{r}
+if(length(trades)>0){
+  trades_df <- do.call(rbind, lapply(trades, function(x){
+    data.frame(entry_date = as.POSIXct(x$entry_date),
+               entry_price = x$entry_price,
+               size = x$size,
+               entry_cost = x$entry_cost,
+               commission_entry = x$commission_entry,
+               exit_date = ifelse(is.na(x$exit_date), NA, as.POSIXct(x$exit_date)),
+               exit_price = x$exit_price,
+               commission_exit = x$commission_exit,
+               gross_pnl = x$gross_pnl,
+               net_pnl = x$net_pnl,
+               stringsAsFactors = FALSE)
+  }))
+} else trades_df <- data.frame()
+
+final_equity <- as.numeric(last(equity_ts))
+total_net_pnl <- sum(trades_df$net_pnl, na.rm = TRUE)
+num_trades <- nrow(trades_df)
+win_rate <- if(num_trades>0) mean(trades_df$net_pnl > 0, na.rm = TRUE) else NA
+avg_net_pnl <- if(num_trades>0) mean(trades_df$net_pnl, na.rm = TRUE) else NA
+
+list(final_equity = final_equity,
+     total_net_pnl = total_net_pnl,
+     num_trades = num_trades,
+     win_rate = win_rate,
+     avg_net_pnl = avg_net_pnl)
+```
+
+### Show trade table and equity curve
+```{r}
+if(nrow(trades_df)>0) {
+  print(head(trades_df, 50))
+  summary_table <- trades_df %>%
+    mutate(trade_pcnt = net_pnl / (entry_cost)) %>%
+    summarise(trades = n(),
+              total_net = sum(net_pnl, na.rm=TRUE),
+              avg_net = mean(net_pnl, na.rm=TRUE),
+              wins = sum(net_pnl>0, na.rm=TRUE),
+              losses = sum(net_pnl<=0, na.rm=TRUE),
+              win_rate = wins / trades)
+  print(summary_table)
+} else {
+  print("No trades executed with current rules/parameters.")
+}
+
+# plot equity curve
+plot(as.zoo(equity_ts), main = "Equity Curve", xlab = "Date", ylab = "Equity (USD)", type = "l", col = "blue")
+```
+
