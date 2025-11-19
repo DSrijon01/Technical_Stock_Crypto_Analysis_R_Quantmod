@@ -1,4 +1,3 @@
-// ...existing code...
 ---
 title: "Quantmod - BTC Bollinger Backtest"
 author: "cms"
@@ -20,18 +19,25 @@ options(scipen = 9999)
 ### Inputs — money management & execution assumptions (edit these)
 ```{r}
 fund_balance        <- 100000        # starting capital (USD)
-fund_allocation     <- 0.80          # fraction of fund available for trading
-max_exposure        <- 0.50          # max % of fund used in open positions at once
-risk_per_trade      <- 0.01          # fraction of equity we can lose on a trade
-commission_pct      <- 0.001         # proportional commission per side (e.g., 0.1%)
-slippage_pct        <- 0.001         # slippage as fraction (e.g., 0.1%)
-atr_mult_for_stop   <- 1.5           # ATR multiplier to define stop distance
+fund_allocation     <- 0.80
+max_exposure        <- 0.50
+risk_per_trade      <- 0.01
+commission_pct      <- 0.001
+slippage_pct        <- 0.001
+atr_mult_for_stop   <- 1.5
 symbol              <- "BTC-USD"
+
+# date window for the backtest (change to run other years)
+from_date <- "2014-01-01"
+to_date   <- "2014-12-31"
 ```
 
-### Pull BTC data (Yahoo)
+### Pull BTC data (Yahoo) - limited to the chosen window
 ```{r}
-btc <- getSymbols(symbol, src = "yahoo", auto.assign = FALSE)
+# fetch only the requested date range (reduces download and avoids later subsetting)
+btc <- getSymbols(symbol, src = "yahoo", from = from_date, to = to_date, auto.assign = FALSE)
+# if you already fetched a full history, subset with:
+# btc <- btc[paste0(from_date,"/",to_date)]
 head(btc)
 ```
 
@@ -73,6 +79,10 @@ colnames(pos) <- "long"
 
 # --- backtest: adapted for crypto (fractional units, percent slippage/commission) ---
 ```{r}
+# use close or adjusted for signal calculation (BTC-USD adjusted == close on Yahoo)
+price_for_signal <- "close"   # options: "close" or "adj"
+price <- if(price_for_signal=="adj") Ad(btc) else Cl(btc)
+
 atr <- ATR(HLC(btc), n = 14)[, "atr"]
 
 trades <- list()
@@ -83,56 +93,68 @@ idx <- index(pos)
 equity_ts <- xts(rep(NA, n), order.by = idx)
 equity_ts[1] <- equity
 
+# helper to find last open trade
+last_open_trade_index <- function(trades){
+  open_idx <- NULL
+  for(j in seq_along(trades)) if(is.na(trades[[j]]$exit_date)) open_idx <- j
+  open_idx
+}
+
 for(i in 2:(n-1)){
-  # entry 0->1
-  if(pos[i-1]==0 && pos[i]==1){
+  # ENTRY: pos flips 0 -> 1 on bar i -> execute at next bar open (i+1)
+  if(isTRUE(pos[i-1]==0 && pos[i]==1)){
     entry_idx <- i+1
-    if(entry_idx > n) next
-    # slippage as percent
-    entry_price <- as.numeric(open_px[entry_idx]) * (1 + slippage_pct)
-    stop_distance <- as.numeric(atr[i]) * atr_mult_for_stop
-    if(is.na(stop_distance) || stop_distance <= 0) stop_distance <- entry_price * 0.02
-    # allow fractional BTC (no floor)
-    raw_size <- (equity * risk_per_trade) / stop_distance
-    cap_amount <- equity * fund_allocation * max_exposure
-    max_size_by_cap <- cap_amount / entry_price
-    size <- max(0, min(raw_size, max_size_by_cap))
-    if(size <= 0) next
-    entry_cost <- size * entry_price
-    commission_entry <- commission_pct * entry_cost
-    trades[[length(trades)+1]] <- list(entry_date = idx[entry_idx],
-                                       entry_price = entry_price,
-                                       size = size,
-                                       entry_cost = entry_cost,
-                                       commission_entry = commission_entry,
-                                       exit_date = NA,
-                                       exit_price = NA,
-                                       commission_exit = NA,
-                                       gross_pnl = NA,
-                                       net_pnl = NA)
+    if(entry_idx <= n){
+      entry_price <- as.numeric(open_px[entry_idx]) * (1 + slippage_pct)   # percent slippage
+      stop_distance <- as.numeric(atr[i]) * atr_mult_for_stop
+      if(is.na(stop_distance) || stop_distance <= 0) stop_distance <- entry_price * 0.02
+      raw_size <- (equity * risk_per_trade) / stop_distance   # fractional allowed
+      cap_amount <- equity * fund_allocation * max_exposure
+      max_size_by_cap <- cap_amount / entry_price
+      size <- max(0, min(raw_size, max_size_by_cap))
+      if(size > 0){
+        entry_cost <- size * entry_price
+        commission_entry <- commission_pct * entry_cost
+        trades[[length(trades)+1]] <- list(entry_date = idx[entry_idx],
+                                           entry_price = entry_price,
+                                           size = size,
+                                           entry_cost = entry_cost,
+                                           commission_entry = commission_entry,
+                                           exit_date = NA,
+                                           exit_price = NA,
+                                           commission_exit = NA,
+                                           gross_pnl = NA,
+                                           net_pnl = NA)
+      }
+    }
   }
-  # exit 1->0
-  if(pos[i-1]==1 && pos[i]==0){
+
+  # EXIT: pos flips 1 -> 0 on bar i -> execute at next bar open (i+1)
+  if(isTRUE(pos[i-1]==1 && pos[i]==0)){
     exit_idx <- i+1
-    if(exit_idx > n) next
-    open_trade_i <- NULL
-    for(j in seq_along(trades)) if(is.na(trades[[j]]$exit_date)) open_trade_i <- j
-    if(is.null(open_trade_i)) next
-    exit_price <- as.numeric(open_px[exit_idx]) * (1 - slippage_pct)
-    t <- trades[[open_trade_i]]
-    gross_pnl <- (exit_price - t$entry_price) * t$size
-    exit_cost <- t$size * exit_price
-    commission_exit <- commission_pct * exit_cost
-    net_pnl <- gross_pnl - t$commission_entry - commission_exit
-    trades[[open_trade_i]]$exit_date <- idx[exit_idx]
-    trades[[open_trade_i]]$exit_price <- exit_price
-    trades[[open_trade_i]]$commission_exit <- commission_exit
-    trades[[open_trade_i]]$gross_pnl <- gross_pnl
-    trades[[open_trade_i]]$net_pnl <- net_pnl
-    equity <- equity + net_pnl
+    if(exit_idx <= n){
+      open_trade_i <- last_open_trade_index(trades)
+      if(!is.null(open_trade_i)){
+        exit_price <- as.numeric(open_px[exit_idx]) * (1 - slippage_pct)
+        t <- trades[[open_trade_i]]
+        gross_pnl <- (exit_price - t$entry_price) * t$size
+        exit_cost <- t$size * exit_price
+        commission_exit <- commission_pct * exit_cost
+        net_pnl <- gross_pnl - t$commission_entry - commission_exit
+        trades[[open_trade_i]]$exit_date <- idx[exit_idx]
+        trades[[open_trade_i]]$exit_price <- exit_price
+        trades[[open_trade_i]]$commission_exit <- commission_exit
+        trades[[open_trade_i]]$gross_pnl <- gross_pnl
+        trades[[open_trade_i]]$net_pnl <- net_pnl
+        equity <- equity + net_pnl
+      }
+    }
   }
+
   equity_ts[i] <- equity
 }
+
+# finalize equity series
 equity_ts[n] <- tail(equity_ts[!is.na(equity_ts)], 1)
 equity_ts <- na.locf(equity_ts)
 ```
@@ -167,4 +189,49 @@ list(final_equity = final_equity,
      win_rate = win_rate,
      avg_net_pnl = avg_net_pnl)
 ```
-// ...existing code...
+
+```{r}
+# Diagnostics: requires trades_df and equity_ts from backtest
+library(PerformanceAnalytics)
+library(dplyr)
+
+# equity returns and annualized metrics
+eq_ret <- na.omit(Return.calculate(equity_ts, method = "discrete"))
+colnames(eq_ret) <- "strategy"
+print(table.AnnualizedReturns(eq_ret))
+print(SharpeRatio.annualized(eq_ret, Rf = 0))
+print(paste0("Max Drawdown: ", round(maxDrawdown(eq_ret) * 100, 2), "%"))
+
+# trade-level checks
+if(exists("trades_df") && nrow(trades_df) > 0){
+  trades_df <- trades_df %>% mutate(holding_days = as.numeric(difftime(exit_date, entry_date, units = "days")))
+  total_commission <- sum(trades_df$commission_entry, na.rm=TRUE) + sum(trades_df$commission_exit, na.rm=TRUE)
+  wins <- filter(trades_df, net_pnl > 0); losses <- filter(trades_df, net_pnl <= 0)
+  avg_win <- if(nrow(wins)>0) mean(wins$net_pnl, na.rm=TRUE) else NA
+  avg_loss <- if(nrow(losses)>0) mean(losses$net_pnl, na.rm=TRUE) else NA
+  profit_factor <- if(sum(losses$net_pnl, na.rm=TRUE) < 0) sum(wins$net_pnl, na.rm=TRUE) / abs(sum(losses$net_pnl, na.rm=TRUE)) else NA
+  expectancy <- mean(trades_df$net_pnl, na.rm=TRUE)
+  avg_holding <- mean(trades_df$holding_days, na.rm=TRUE)
+  calc_win_rate <- mean(trades_df$net_pnl > 0, na.rm=TRUE)
+
+  print(list(
+    total_net = sum(trades_df$net_pnl, na.rm=TRUE),
+    total_commission = total_commission,
+    num_trades = nrow(trades_df),
+    win_rate = calc_win_rate,
+    avg_win = avg_win,
+    avg_loss = avg_loss,
+    profit_factor = profit_factor,
+    expectancy = expectancy,
+    avg_holding_days = avg_holding
+  ))
+
+  hist(trades_df$net_pnl, breaks = 30, main = "Trade net P&L", xlab = "Net P&L")
+  print(head(trades_df, 20))
+} else {
+  print("No trades_df available.")
+}
+
+# plot equity curve
+plot(as.zoo(equity_ts), main="Equity Curve", ylab="Equity (USD)", xlab="Date", type="l", col="blue")
+```
